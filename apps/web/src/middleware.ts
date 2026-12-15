@@ -4,6 +4,12 @@ import { authConfig } from "@/lib/auth.config";
 
 const { auth } = NextAuth(authConfig);
 
+/**
+ * Cross-origin callers (the Capacitor app) authenticate with a bearer device
+ * token, never with cookies. Do NOT send Access-Control-Allow-Credentials: with
+ * a reflected Origin that would let any website read API responses using the
+ * visitor's session cookie.
+ */
 function applyCors(res: NextResponse, req: Request) {
   const origin = req.headers.get("origin") ?? "*";
   res.headers.set("Access-Control-Allow-Origin", origin === "null" ? "*" : origin);
@@ -12,7 +18,7 @@ function applyCors(res: NextResponse, req: Request) {
     "Access-Control-Allow-Headers",
     "Content-Type, Authorization, X-Requested-With"
   );
-  res.headers.set("Access-Control-Allow-Credentials", "true");
+  res.headers.append("Vary", "Origin");
   return res;
 }
 

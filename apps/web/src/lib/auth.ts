@@ -1,4 +1,4 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import { randomUUID } from "crypto";
@@ -7,6 +7,15 @@ import { ensurePersonalWorkspace } from "@/lib/workspace";
 import { authConfig, buildProviders } from "@/lib/auth.config";
 import { ensureAccessCode, normalizeAccessCode } from "@/lib/access-code";
 import { runtimeEnv } from "@/lib/runtime-env";
+import {
+  clientFingerprint,
+  isCodeLoginLimited,
+  recordCodeLoginFailure,
+} from "@/lib/code-attempts";
+
+class CodeRateLimited extends CredentialsSignin {
+  code = "rate_limited";
+}
 
 const localLoginEnabled = () => runtimeEnv("AUTH_ALLOW_LOCAL_LOGIN") === "true";
 
@@ -60,12 +69,19 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
         credentials: {
           code: { label: "Code", type: "text" },
         },
-        async authorize(credentials) {
+        async authorize(credentials, request) {
           const client = await getPrisma();
           const code = normalizeAccessCode(String(credentials?.code ?? ""));
           if (code.length !== 6) return null;
+          const fingerprint = clientFingerprint(request);
+          if (await isCodeLoginLimited(client, fingerprint)) {
+            throw new CodeRateLimited();
+          }
           const user = await client.user.findUnique({ where: { accessCode: code } });
-          if (!user) return null;
+          if (!user) {
+            await recordCodeLoginFailure(client, fingerprint);
+            return null;
+          }
           return {
             id: user.id,
             name: user.name,

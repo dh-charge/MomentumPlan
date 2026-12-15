@@ -10,6 +10,7 @@ import { localDb, type LocalScheduleBlock } from "./db";
 import * as repo from "./repo";
 import { parseDayHours } from "@/lib/day-hours";
 import { expandLockedOccurrences } from "@/lib/recurrence";
+import { deviceTimeZone } from "@/lib/timezone";
 
 /** Pack open tasks into Dexie schedule blocks on-device (no server required). */
 export async function runLocalScheduler() {
@@ -22,7 +23,8 @@ export async function runLocalScheduler() {
       breakStartMinutes: prefsRow.breakStartMinutes,
       breakEndMinutes: prefsRow.breakEndMinutes,
       dayHours: prefsRow.dayHours ?? null,
-      timezone: prefsRow.timezone,
+      // Pack in this device's zone so work hours mean local wall-clock time.
+      timezone: deviceTimeZone() ?? prefsRow.timezone,
     },
     planningDays: prefsRow.planningDays ?? 14,
     minChunkMinutes: prefsRow.minChunkMinutes ?? 25,
