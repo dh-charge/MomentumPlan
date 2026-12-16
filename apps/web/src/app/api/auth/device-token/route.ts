@@ -5,6 +5,12 @@ import { normalizeAccessCode, ensureAccessCode } from "@/lib/access-code";
 import { ensurePersonalWorkspace } from "@/lib/workspace";
 import { signDeviceToken } from "@/lib/device-token";
 import { jsonError } from "@/lib/api";
+import {
+  CODE_RATE_LIMIT_MESSAGE,
+  clientFingerprint,
+  isCodeLoginLimited,
+  recordCodeLoginFailure,
+} from "@/lib/code-attempts";
 
 const schema = z.object({
   code: z.string().min(1),
@@ -36,8 +42,15 @@ export async function POST(req: Request) {
     }
 
     const db = await getPrisma();
+    const client = clientFingerprint(req);
+    if (await isCodeLoginLimited(db, client)) {
+      return withCors(jsonError(CODE_RATE_LIMIT_MESSAGE, 429), req);
+    }
     const user = await db.user.findUnique({ where: { accessCode: code } });
-    if (!user) return withCors(jsonError("Invalid code", 401), req);
+    if (!user) {
+      await recordCodeLoginFailure(db, client);
+      return withCors(jsonError("Invalid code", 401), req);
+    }
 
     await ensurePersonalWorkspace(user.id, user.name ?? user.email ?? "User", db);
     await ensureAccessCode(user.id, db).catch(console.error);

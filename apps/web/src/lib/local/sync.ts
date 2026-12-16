@@ -3,6 +3,7 @@ import { localDb, setMeta, type LocalChecklist, type LocalTask, type LocalWorksp
 import * as repo from "./repo";
 import { apiFetch, apiUrl, getDeviceToken, getSyncApiBase } from "@/lib/sync-api";
 import { parseDayHours } from "@/lib/day-hours";
+import { deviceTimeZone } from "@/lib/timezone";
 
 export type SyncStatus = "idle" | "syncing" | "offline" | "error";
 
@@ -564,20 +565,8 @@ export async function pullFromServer() {
         endMinutes: Number(p.endMinutes ?? 1020),
         breakStartMinutes: (p.breakStartMinutes as number | null) ?? null,
         breakEndMinutes: (p.breakEndMinutes as number | null) ?? null,
-        dayHours: (() => {
-          const raw = p.dayHours;
-          if (!raw || typeof raw !== "object") return null;
-          const out: Record<number, { startMinutes: number; endMinutes: number }> = {};
-          for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-            const dow = Number(k);
-            if (!Number.isInteger(dow) || !v || typeof v !== "object") continue;
-            const hours = v as { startMinutes?: number; endMinutes?: number };
-            if (typeof hours.startMinutes === "number" && typeof hours.endMinutes === "number") {
-              out[dow] = { startMinutes: hours.startMinutes, endMinutes: hours.endMinutes };
-            }
-          }
-          return Object.keys(out).length ? out : null;
-        })(),
+        // Keep per-day break overrides (a hand-rolled parser used to drop them).
+        dayHours: parseDayHours(p.dayHours),
         planningDays: Number(p.planningDays ?? 14),
         minChunkMinutes: Number(p.minChunkMinutes ?? 25),
         bufferMinutes: Number(p.bufferMinutes ?? 5),
@@ -595,6 +584,14 @@ export async function pullFromServer() {
       },
       false
     );
+    // The server packer (and Outlook focus events) need the user's real zone;
+    // it defaults to UTC. Report this device's zone once when it differs.
+    // A queued patchPrefs blocks the next pull from overwriting it, so this
+    // cannot loop while offline.
+    const tz = deviceTimeZone();
+    if (tz && tz !== String(p.timezone ?? "")) {
+      await repo.putPrefs({ timezone: tz });
+    }
     try {
       const { applyTheme } = await import("@/lib/theme");
       applyTheme(String(p.themeColor ?? "#1f4d3a"), Boolean(p.darkMode));

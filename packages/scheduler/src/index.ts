@@ -91,24 +91,102 @@ const MS_PER_MIN = 60_000;
 /** All task placements snap to 5-minute marks. */
 export const SCHEDULE_GRID_MINUTES = 5;
 
-function startOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
-}
-
 function addDays(d: Date, n: number): Date {
   const x = new Date(d);
   x.setDate(x.getDate() + n);
   return x;
 }
 
-function minutesSinceMidnight(d: Date): number {
-  return d.getHours() * 60 + d.getMinutes();
+/* ------------------------------------------------------------------------ */
+/* Time zones                                                                */
+/*                                                                           */
+/* Work hours are wall-clock times ("9:00–17:00"), so they must be resolved  */
+/* in the user's zone. Without an explicit zone we fall back to the runtime's */
+/* local zone — correct on a phone or in a browser, but UTC on a server.      */
+/* ------------------------------------------------------------------------ */
+
+type CalendarDate = { y: number; m: number; d: number };
+
+const formatterCache = new Map<string, Intl.DateTimeFormat | null>();
+
+function zoneFormatter(timeZone: string | null | undefined): Intl.DateTimeFormat | null {
+  if (!timeZone) return null;
+  if (formatterCache.has(timeZone)) return formatterCache.get(timeZone)!;
+  let fmt: Intl.DateTimeFormat | null = null;
+  try {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      second: "numeric",
+    });
+  } catch {
+    fmt = null; // Unknown zone name → runtime-local behaviour.
+  }
+  formatterCache.set(timeZone, fmt);
+  return fmt;
 }
 
-function atMinutes(day: Date, minutes: number): Date {
-  const x = startOfDay(day);
-  x.setMinutes(minutes);
-  return x;
+/** True when `timeZone` is a zone name this runtime understands. */
+export function isValidTimeZone(timeZone: string | null | undefined): boolean {
+  return zoneFormatter(timeZone) != null;
+}
+
+/** UTC epoch ms of the wall-clock reading of `ms` in the formatter's zone. */
+function wallClockAsUtc(ms: number, fmt: Intl.DateTimeFormat): number {
+  const parts: Record<string, number> = {};
+  for (const p of fmt.formatToParts(new Date(ms))) {
+    if (p.type !== "literal") parts[p.type] = Number(p.value);
+  }
+  return Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour === 24 ? 0 : parts.hour,
+    parts.minute,
+    parts.second
+  );
+}
+
+function zoneOffsetMs(ms: number, fmt: Intl.DateTimeFormat): number {
+  const floored = Math.floor(ms / 1000) * 1000;
+  return wallClockAsUtc(floored, fmt) - floored;
+}
+
+/** Calendar date of an instant, as seen in the zone (or runtime-local). */
+function calendarDateOf(d: Date, fmt: Intl.DateTimeFormat | null): CalendarDate {
+  if (!fmt) return { y: d.getFullYear(), m: d.getMonth(), d: d.getDate() };
+  const wall = new Date(wallClockAsUtc(d.getTime(), fmt));
+  return { y: wall.getUTCFullYear(), m: wall.getUTCMonth(), d: wall.getUTCDate() };
+}
+
+/** Instant at `minutes` past midnight on a calendar date in the zone. */
+function atMinutes(date: CalendarDate, minutes: number, fmt: Intl.DateTimeFormat | null): Date {
+  if (!fmt) return new Date(date.y, date.m, date.d, 0, minutes, 0, 0);
+  const guess = Date.UTC(date.y, date.m, date.d, 0, minutes);
+  const first = zoneOffsetMs(guess - zoneOffsetMs(guess, fmt), fmt);
+  let ms = guess - first;
+  // Re-check once around DST transitions.
+  const second = zoneOffsetMs(ms, fmt);
+  if (second !== first) ms = guess - second;
+  return new Date(ms);
+}
+
+function nextCalendarDate(date: CalendarDate): CalendarDate {
+  const x = new Date(Date.UTC(date.y, date.m, date.d + 1));
+  return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate() };
+}
+
+function calendarKey(date: CalendarDate): number {
+  return Date.UTC(date.y, date.m, date.d);
+}
+
+function weekdayOf(date: CalendarDate): number {
+  return new Date(calendarKey(date)).getUTCDay();
 }
 
 /** Round a duration up to the next grid step (minimum one step). */
@@ -175,15 +253,16 @@ export function freeSlots(
   );
 
   const free: BusyBlock[] = [];
-  let day = startOfDay(from);
-  const endDay = startOfDay(to);
+  const fmt = zoneFormatter(workHours.timezone);
+  let day = calendarDateOf(from, fmt);
+  const endKey = calendarKey(calendarDateOf(to, fmt));
 
-  while (day <= endDay) {
-    const dow = day.getDay();
+  for (; calendarKey(day) <= endKey; day = nextCalendarDate(day)) {
+    const dow = weekdayOf(day);
     if (workHours.days.includes(dow)) {
       const hours = hoursForDay(workHours, dow);
-      const dayStart = atMinutes(day, hours.startMinutes);
-      const dayEnd = atMinutes(day, hours.endMinutes);
+      const dayStart = atMinutes(day, hours.startMinutes, fmt);
+      const dayEnd = atMinutes(day, hours.endMinutes, fmt);
       const windows: BusyBlock[] = [];
 
       if (
@@ -191,12 +270,16 @@ export function freeSlots(
         hours.breakEndMinutes != null &&
         hours.breakStartMinutes < hours.breakEndMinutes
       ) {
+        // Clamp the break to the working day: a break outside these hours
+        // (e.g. default 12–13 lunch with 14:00–17:00 hours) must not widen it.
+        const breakStart = atMinutes(day, hours.breakStartMinutes, fmt);
+        const breakEnd = atMinutes(day, hours.breakEndMinutes, fmt);
         windows.push({
           start: dayStart,
-          end: atMinutes(day, hours.breakStartMinutes),
+          end: breakStart < dayEnd ? breakStart : dayEnd,
         });
         windows.push({
-          start: atMinutes(day, hours.breakEndMinutes),
+          start: breakEnd > dayStart ? breakEnd : dayStart,
           end: dayEnd,
         });
       } else {
@@ -228,7 +311,6 @@ export function freeSlots(
         }
       }
     }
-    day = addDays(day, 1);
   }
 
   return free.filter((s) => s.end.getTime() - s.start.getTime() >= prefs.minChunkMinutes * MS_PER_MIN);

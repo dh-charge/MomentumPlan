@@ -21,9 +21,19 @@ export async function POST(req: Request) {
   const parsed = schema.safeParse(await req.json());
   if (!parsed.success) return jsonError(parsed.error.message);
 
+  const allowedWorkspaces = new Set(
+    (
+      await prisma.workspaceMember.findMany({
+        where: { userId },
+        select: { workspaceId: true },
+      })
+    ).map((m) => m.workspaceId)
+  );
+
   for (const update of parsed.data.updates) {
     const existing = await prisma.task.findUnique({ where: { id: update.id } });
-    if (!existing) continue;
+    // Silently skip tasks the caller cannot see, same as missing ones.
+    if (!existing || !allowedWorkspaces.has(existing.workspaceId)) continue;
     await prisma.task.update({
       where: { id: update.id },
       data: {

@@ -14,6 +14,17 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.4.4",
+    date: "2026-12-15",
+    changes: [
+      "Scheduling respects your time zone, including cloud and Outlook focus blocks",
+      "Work hours that start after lunch no longer get tasks placed before you start",
+      "Per-day lunch breaks are kept when syncing settings between devices",
+      "Device codes are locked out after repeated wrong guesses",
+      "Attachment downloads keep their original file name",
+    ],
+  },
+  {
     version: "0.4.3",
     date: "2026-08-20",
     changes: [

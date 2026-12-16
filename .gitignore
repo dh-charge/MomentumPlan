@@ -18,3 +18,9 @@ apps/web/.dev.vars
 apps/web/prisma/*.db
 apps/web/prisma/*.db-journal
 apps/web/uploads
+
+# Ad-hoc curl debugging output
+apps/web/cookies.txt
+apps/web/csrf.json
+apps/web/headers.txt
+apps/web/body.txt

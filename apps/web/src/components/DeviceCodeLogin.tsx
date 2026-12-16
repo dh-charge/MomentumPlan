@@ -24,7 +24,11 @@ export function DeviceCodeLogin() {
     });
     setLoading(false);
     if (res?.error) {
-      setError("That code didn’t match any account. Check and try again.");
+      setError(
+        res.code === "rate_limited"
+          ? "Too many incorrect codes. Wait a few minutes and try again."
+          : "That code didn’t match any account. Check and try again."
+      );
       return;
     }
     window.location.href = res?.url || "/today";
